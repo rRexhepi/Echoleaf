@@ -62,30 +62,41 @@ struct CloudSnapshot: Equatable, Sendable {
     }
 
     func fingerprints() throws -> [String: CloudFingerprint] {
+        try fingerprints(of: sources)
+    }
+
+    private func fingerprints(of files: [String: URL]) throws -> [String: CloudFingerprint] {
         var result: [String: CloudFingerprint] = [:]
-        for (name, url) in sources where FileManager.default.fileExists(atPath: url.path) {
-            result[name] = try CloudFingerprint(url)
+        for (name, url) in files where FileManager.default.fileExists(atPath: url.path) {
+            do { result[name] = try CloudFingerprint(url) }
+            catch CocoaError.fileReadNoSuchFile { throw CloudIssue.changed }
         }
         return result
     }
 
     /// Compare with this installation's last observation, never with the
     /// incoming record. Otherwise an unchanged offline copy becomes an edit.
-    func observe(previous: CloudObservation?, now: Date) throws -> CloudObservation {
+    func observe(previous: CloudObservation?, now: Date,
+                 digest: (URL) throws -> CloudAsset = { try CloudAsset.stream(from: $0) }) throws -> CloudObservation {
         let old = previous?.record
-        let stats = try fingerprints()
+        let files = sources
+        let stats = try fingerprints(of: files)
         var media = CloudBook.Media(ebook: ebook, audio: audio, duration: duration, files: [:])
-        for (name, source) in sources {
+        for (name, source) in files {
+            if paths[name] == nil && stats[name] == nil { throw CloudIssue.changed }
             if let cached = old?.media.value.files[name],
                stats[name] == nil || previous?.stats[name] == stats[name] {
                 // Repair a missing local file from its last known digest.
                 media.files[name] = cached
             } else {
                 guard stats[name] != nil else { throw CloudIssue.invalid }
-                media.files[name] = try CloudAsset.stream(from: source)
+                do { media.files[name] = try digest(source) }
+                catch CocoaError.fileReadNoSuchFile { throw CloudIssue.changed }
             }
         }
-        guard try stats == fingerprints() else { throw CloudIssue.changed }
+        // Only re-enumerate for validation, so a newly created sidecar
+        // invalidates the entire snapshot instead of lacking a fingerprint.
+        guard files == sources, try stats == fingerprints(of: files) else { throw CloudIssue.changed }
         var metadata = info
         metadata.cover = cover.map(CloudAsset.init)
         var annotations = old?.notes ?? [:]

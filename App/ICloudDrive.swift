@@ -251,11 +251,18 @@ struct CloudDrive: Sendable {
         return (result, used)
     }
 
+    private static func regularFileSize(_ url: URL) throws -> Int64 {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink == false,
+              let size = values.fileSize, size >= 0 else { throw CloudIssue.invalid }
+        return Int64(size)
+    }
+
     func read<T: Codable & Sendable>(_ name: String, merge: @Sendable (T, T) throws -> T,
                                      validate: @Sendable (T) -> Bool) throws -> T {
         let url = root.appendingPathComponent(name)
         @Sendable func decode(_ file: URL) throws -> T {
-            guard try CloudFingerprint(file).size <= 64 * 1024 * 1024 else { throw CloudIssue.invalid }
+            guard try Self.regularFileSize(file) <= 64 * 1024 * 1024 else { throw CloudIssue.invalid }
             let result = try JSONDecoder().decode(T.self, from: Data(contentsOf: file))
             guard validate(result) else { throw CloudIssue.invalid }
             return result
@@ -341,7 +348,7 @@ struct CloudDrive: Sendable {
 
     func download(_ asset: CloudAsset, for id: UUID, to destination: URL) throws {
         try coordinate(root.appendingPathComponent(Self.name(asset, for: id))) { url in
-            guard try CloudFingerprint(url).size == asset.size,
+            guard try Self.regularFileSize(url) == asset.size,
                   try CloudAsset.stream(from: url, to: destination) == asset else { throw CloudIssue.invalid }
         }
     }

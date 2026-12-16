@@ -741,4 +741,33 @@ final class ICloudSyncTests: XCTestCase {
         try await b.sync()
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
     }
+
+    func testNewSidecarDuringHashingRetriesWholeObservation() throws {
+        let a = try device()
+        let book = try seed(a)
+        let sidecar = try XCTUnwrap(book.resolvedAudiobookURL).deletingLastPathComponent().appendingPathComponent("chapters.json")
+        try FileManager.default.removeItem(at: sidecar)
+        let snapshot = try CloudSnapshot(book)
+        XCTAssertThrowsError(try snapshot.observe(previous: nil, now: .now) { source in
+            try Data([4]).write(to: sidecar)
+            return try CloudAsset.stream(from: source)
+        }) { XCTAssertEqual($0 as? CloudIssue, .changed) }
+        let next = try snapshot.observe(previous: nil, now: .now)
+        XCTAssertEqual(next.record.media.value.files["chapters.json"], CloudAsset(data: Data([4])))
+    }
+
+    func testCloudReadsAndDownloadsRejectSymlinks() throws {
+        let drive = try device().repo.drive
+        _ = try drive.index(discovered: [])
+        let id = UUID()
+        let bytes = try JSONEncoder().encode(id)
+        let external = root.appendingPathComponent("outside")
+        try bytes.write(to: external)
+        let asset = CloudAsset(data: bytes)
+        let name = CloudDrive.name(asset, for: id)
+        try FileManager.default.createSymbolicLink(at: drive.root.appendingPathComponent(name),
+                                                   withDestinationURL: external)
+        XCTAssertThrowsError(try drive.download(asset, for: id, to: root.appendingPathComponent("copy")))
+        XCTAssertThrowsError(try drive.read(name, merge: { (a: UUID, _) in a }, validate: { $0 == id }))
+    }
 }
