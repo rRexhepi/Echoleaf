@@ -210,4 +210,129 @@ final class ICloudSyncTests: XCTestCase {
         try await b.sync()
         XCTAssertNotNil(b.engine.context.book(withID: book.id))
     }
+
+    func testOptInIsBoundToTheLocalInstallationAndCurrentAccount() throws {
+        let device = try device()
+        let storage = root.appendingPathComponent("Consent")
+        let defaults = device.engine.defaults
+        func controller(_ account: String?, at directory: URL? = nil) -> ICloudSync {
+            ICloudSync(defaults: defaults, storage: directory ?? storage, identity: { account as NSString? }, locate: { nil })
+        }
+        let sync = controller("first")
+        XCTAssertFalse(sync.isEnabled)
+        sync.setEnabled(true)
+        XCTAssertTrue(sync.isEnabled)
+        XCTAssertTrue(controller("first").isEnabled)
+        XCTAssertFalse(controller("other").isEnabled)
+        XCTAssertFalse(controller("first").isEnabled)
+        controller("first").setEnabled(true)
+        XCTAssertFalse(controller(nil).isEnabled)
+        let unavailable = controller(nil)
+        unavailable.setEnabled(true)
+        XCTAssertFalse(unavailable.isEnabled)
+        XCTAssertNotNil(unavailable.message)
+        controller("first").setEnabled(true)
+        XCTAssertFalse(controller("first", at: root.appendingPathComponent("New device")).isEnabled)
+        sync.setEnabled(false)
+        XCTAssertFalse(sync.isEnabled)
+    }
+
+    func testRevokeDuringTransferLeavesLocalAndCloudIntact() async throws {
+        let a = try device()
+        let book = try seed(a)
+        try await a.sync()
+        let drive = a.repo.drive
+        let before = try drive.index(discovered: []).names
+        let blocked = CloudDrive(root: drive.root, ubiquitous: false, authorized: { false })
+        let denied = CloudRepository(drive: blocked, ledger: a.repo.ledger, writer: a.repo.writer)
+        book.title = "Local edit"
+        try a.engine.context.save()
+        do {
+            _ = try await a.engine.run(denied)
+            XCTFail("Expected an account change")
+        } catch CloudIssue.accountChanged {}
+        let cancelled = Task { @MainActor in try await a.engine.run(a.repo) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(try drive.index(discovered: []).names, before)
+        XCTAssertEqual(book.title, "Local edit")
+        XCTAssertNotNil(book.resolvedAudiobookURL)
+        let b = try device()
+        try await b.sync()
+        XCTAssertEqual(b.engine.context.book(withID: book.id)?.title, "River")
+    }
+
+    func testOpenReaderCanUploadButDefersIncomingAndRetainsUnrelatedEdits() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        book.title = "New title"
+        try a.engine.context.save()
+        try await a.sync()
+        let window = UUID()
+        b.engine.readers[window] = book.id
+        copy.annotations.first?.editNote("From reader")
+        try b.engine.context.save()
+        let report = try await b.engine.run(b.repo)
+        XCTAssertTrue(report.deferred)
+        XCTAssertEqual(copy.title, "River")
+        try await a.sync()
+        XCTAssertEqual(book.annotations.first?.note, "From reader")
+        b.engine.readers[window] = nil
+        try await b.sync()
+        XCTAssertEqual(copy.title, "New title")
+        XCTAssertEqual(copy.annotations.first?.note, "From reader")
+        let before = try b.repo.drive.index(discovered: []).names
+        let files = try before.map { try CloudFingerprint(b.repo.drive.root.appendingPathComponent($0)) }
+        try await b.sync()
+        try await a.sync()
+        XCTAssertEqual(try b.repo.drive.index(discovered: []).names, before)
+        XCTAssertEqual(try before.map { try CloudFingerprint(b.repo.drive.root.appendingPathComponent($0)) }, files)
+    }
+
+    func testSameTimeConflictOrderAndUnsafeMediaNames() throws {
+        let time = Date()
+        let left = CloudField("left", at: time)
+        let right = CloudField("right", at: time)
+        XCTAssertEqual(left.merged(right), right.merged(left))
+        XCTAssertEqual(left.merged(left), left)
+        XCTAssertEqual(CloudField("left", at: time.addingTimeInterval(10), previous: left), left)
+        let file = CloudAsset(data: Data("abc".utf8))
+        let invalid = CloudBook.Media(ebook: "epub", duration: 0, files: ["book.epub": file, "../store": file])
+        XCTAssertFalse(invalid.isValid)
+        XCTAssertFalse(CloudAsset(digest: "../outside", size: 12).isValid)
+        XCTAssertEqual(CloudDrive.Index.name(".a.echo.icloud"), "a.echo")
+    }
+
+    func testReattachingAudioResetsPositionsAndRemovesObsoleteSidecars() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        let folder = try XCTUnwrap(book.resolvedEbookURL).deletingLastPathComponent()
+        let new = folder.appendingPathComponent("audiobook.mp3")
+        try Data([11, 12, 13]).write(to: new)
+        try book.commitAudiobookAttachment(at: new, duration: 654, save: a.engine.context.save)
+        for name in CloudBook.Media.sidecars + ["alignment.json", "audiobook.m4b"] {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+        copy.progress?.currentAudioSeconds = 56
+        copy.progress?.positionUpdatedAt = Date().addingTimeInterval(100)
+        try b.engine.context.save()
+        try await a.sync()
+        try await b.sync()
+        XCTAssertNil(copy.progress?.savedAudioSeconds)
+        XCTAssertEqual(copy.progress?.firstWordIndex, 23)
+        XCTAssertEqual(copy.totalDurationSeconds, 654)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copy.resolvedAudiobookURL)), Data([11, 12, 13]))
+        XCTAssertNil(copy.alignmentMapURL)
+        let local = try XCTUnwrap(copy.resolvedEbookURL).deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: local.path).sorted(), ["audiobook.mp3", "book.epub"])
+    }
 }
