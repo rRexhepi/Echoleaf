@@ -33,6 +33,7 @@ struct InkAndEchoApp: App {
         AppAppearancePreference.migrate(in: .standard)
         let alignment = AlignmentCoordinator()
         _alignment = State(initialValue: alignment)
+        ICloudSync.shared.connect(context: Self.container.mainContext, alignment: alignment, audio: Self.audio)
         #if os(iOS) && !targetEnvironment(macCatalyst)
         watchConnectivity = PhoneWatchConnectivity(
             audio: Self.audio, alignment: alignment, context: Self.container.mainContext

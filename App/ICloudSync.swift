@@ -104,6 +104,18 @@ final class ICloudSync {
                                   defaults: defaults, alignment: alignment, audio: audio)
         engine.audioChanged = { [weak self] id in self?.audioChanged(id) }
         self.engine = engine
+        // Finish or roll back local transactions on launch, even after
+        // sign-out or a switch to another writer. This never opens Drive.
+        do {
+            if FileManager.default.fileExists(atPath: storage.path) {
+                for ledger in try FileManager.default.contentsOfDirectory(at: storage, includingPropertiesForKeys: nil)
+                    where UUID(uuidString: ledger.lastPathComponent) != nil {
+                    try CloudJournal.recover(ledger: ledger, books: engine.books, context: context)
+                }
+            }
+        } catch {
+            message = error.localizedDescription
+        }
         start()
     }
 

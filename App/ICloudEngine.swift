@@ -67,6 +67,7 @@ final class ICloudEngine {
 
     func run(_ repo: CloudRepository, discovered: Set<String> = []) async throws -> Report {
         if LibraryBackupActivity.shared.hasWork { throw CloudIssue.busy }
+        try CloudJournal.recover(ledger: repo.ledger, books: books, context: context)
         let listing = try await offMain { try repo.list(discovered) }
         var report = Report(error: listing.cloud.error, uploading: listing.cloud.uploading)
         do {
@@ -76,7 +77,8 @@ final class ICloudEngine {
 
         let ids = try context.fetch(FetchDescriptor<Book>()).filter(\.isInLibrary).map(\.id)
         let removals = pending(repo.writer)
-        let all = Set(ids).union(listing.groups.keys).union(removals)
+        let orphaned = listing.removed.filter { FileManager.default.fileExists(atPath: books.appendingPathComponent($0.uuidString).path) }
+        let all = Set(ids).union(listing.groups.keys).union(removals).union(orphaned)
             .union(listing.removed.intersection(listing.assets.keys))
         for id in all.sorted(by: { $0.uuidString < $1.uuidString }) {
             try repo.drive.check()
@@ -114,11 +116,13 @@ final class ICloudEngine {
             do { try context.save() }
             catch { context.rollback(); throw error }
             defaults.removeObject(forKey: ReaderAudioRequest.offeredKey(for: id))
-            let directory = books.appendingPathComponent(id.uuidString)
-            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
             alignment.alignmentFileChanged(for: id)
             audioChanged(id)
         }
+        // A failed cleanup after a successful save must be retryable even
+        // after the row and every remote asset have gone.
+        let directory = books.appendingPathComponent(id.uuidString)
+        if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
         let retired = try await offMain { try repo.retire(id, listing: listing) }
         if requested && retired && listing.removed.contains(id) {
             defaults.set(pending(repo.writer).subtracting([id]).map(\.uuidString), forKey: removalKey(repo.writer))
@@ -127,9 +131,8 @@ final class ICloudEngine {
 
     private func apply(_ install: CloudInstall, snapshot: CloudSnapshot?, repo: CloudRepository) async throws {
         defer {
-            // Preserve originals even if the filesystem refused a rollback.
-            let previous = install.stage.appendingPathComponent("previous")
-            if (try? FileManager.default.contentsOfDirectory(atPath: previous.path).isEmpty) ?? true {
+            // An unfinished journal owns all of its files until recovery.
+            if !FileManager.default.fileExists(atPath: install.stage.appendingPathComponent("intent").path) {
                 try? FileManager.default.removeItem(at: install.stage)
             }
         }
@@ -145,12 +148,8 @@ final class ICloudEngine {
             audio.unload(ifBookID: id)
         }
         try install.commit(in: context, book: current, directory: books.appendingPathComponent(id.uuidString))
-        try? FileManager.default.removeItem(at: install.stage.appendingPathComponent("previous"))
         if changedMedia { alignment.alignmentFileChanged(for: id) }
         if changedAudio { audioChanged(id) }
-        guard let saved = try book(id) else { throw CloudIssue.changed }
-        let observation = try CloudObservation(record: install.record, stats: CloudSnapshot(saved).fingerprints())
-        try await offMain { try repo.save(observation, id.uuidString) }
     }
 
     private var preferences: LibraryBackupSettingsFile {

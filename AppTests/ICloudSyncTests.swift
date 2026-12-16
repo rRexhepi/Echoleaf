@@ -645,4 +645,100 @@ final class ICloudSyncTests: XCTestCase {
         try await b.sync()
         XCTAssertEqual(b.engine.defaults.double(forKey: size), 27)
     }
+
+    func testDisabledLaunchRecoversOriginalsAfterInterruptedInstall() throws {
+        let device = try device()
+        let book = try seed(device)
+        let directory = try XCTUnwrap(book.resolvedEbookURL).deletingLastPathComponent()
+        let storage = device.engine.books.deletingLastPathComponent().appendingPathComponent("Drive")
+        let ledger = storage.appendingPathComponent(device.repo.writer.uuidString)
+        let stage = CloudJournal.stage(in: ledger)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try Data([99]).write(to: stage.appendingPathComponent("book.epub"))
+        let journal = CloudJournal(id: book.id, retire: ["book.epub", "alignment.json"], replacements: ["book.epub"])
+        try journal.install(in: directory, stage: stage)
+        XCTAssertNil(book.resolvedAlignmentMapURL)
+        let controller = ICloudSync(defaults: device.engine.defaults, storage: storage, identity: { nil }, locate: { nil })
+        XCTAssertFalse(controller.isEnabled)
+        controller.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(book.resolvedEbookURL)), Data("book.epub".utf8))
+        XCTAssertNotNil(book.resolvedAlignmentMapURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+    }
+
+    func testJournalRecognizesCommittedSwiftDataBeforeNewerCloudEdit() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        book.title = "First cloud title"
+        try a.engine.context.save()
+        try await a.sync()
+        let listing = try b.repo.list([])
+        let change = try b.repo.prepare(book.id, snapshot: CloudSnapshot(copy),
+                                        names: listing.groups[book.id] ?? [], deferInstall: false)
+        let install = try XCTUnwrap(change.install)
+        let journal = CloudJournal(id: book.id, retire: [], replacements: [])
+        try journal.install(in: b.engine.books.appendingPathComponent(book.id.uuidString), stage: install.stage)
+        copy.title = "First cloud title"
+        try journal.prepare(CloudObservation(record: install.record, stats: CloudSnapshot(copy).fingerprints()),
+                            stage: install.stage)
+        try b.engine.context.save()
+        // Simulate a process kill just after the save, before journal.finish.
+        book.title = "Later cloud title"
+        try a.engine.context.save()
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(copy.title, "Later cloud title")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: install.stage.path))
+    }
+
+    func testRollbackAttemptsEveryOriginalAndRetainsFailuresForRetry() throws {
+        let device = try device()
+        let book = try seed(device)
+        let directory = try XCTUnwrap(book.resolvedEbookURL).deletingLastPathComponent()
+        let stage = CloudJournal.stage(in: device.repo.ledger)
+        let journal = CloudJournal(id: book.id, retire: ["alignment.json", "book.epub"], replacements: [])
+        try journal.install(in: directory, stage: stage)
+        let collision = directory.appendingPathComponent("alignment.json")
+        try Data([0]).write(to: collision)
+        XCTAssertThrowsError(try journal.rollback(in: directory, stage: stage))
+        XCTAssertNotNil(book.resolvedEbookURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stage.appendingPathComponent("previous/alignment.json").path))
+        try FileManager.default.removeItem(at: collision)
+        try CloudJournal.recover(ledger: device.repo.ledger, books: device.engine.books, context: device.engine.context)
+        XCTAssertEqual(try Data(contentsOf: collision), Data("alignment.json".utf8))
+        XCTAssertNotNil(book.resolvedEbookURL)
+    }
+
+    func testReplacementRetiresOnlyTheBooksOwnLegacyFile() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        let previous = try XCTUnwrap(copy.resolvedAudiobookURL)
+        let legacy = previous.deletingLastPathComponent().appendingPathComponent("Narration 01.m4b")
+        try FileManager.default.moveItem(at: previous, to: legacy)
+        copy.audiobookFileURL = legacy
+        try b.engine.context.save()
+        try Data([7, 8, 9]).write(to: XCTUnwrap(book.resolvedAudiobookURL), options: .atomic)
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copy.resolvedAudiobookURL)), Data([7, 8, 9]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
+    func testExplicitRemovalCleansUpOrphanAfterRowIsGone() async throws {
+        let a = try device(), b = try device()
+        let id = UUID()
+        _ = try a.repo.list([])
+        try a.repo.drive.publish(id, as: id.uuidString + ".gone")
+        let orphan = b.engine.books.appendingPathComponent(id.uuidString)
+        try FileManager.default.createDirectory(at: orphan, withIntermediateDirectories: true)
+        try Data([1]).write(to: orphan.appendingPathComponent("book.epub"))
+        try await b.sync()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+    }
 }

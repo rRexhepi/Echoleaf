@@ -127,31 +127,25 @@ struct CloudInstall: Sendable {
 
     @MainActor
     func commit(in context: ModelContext, book existing: Book?, directory: URL) throws {
-        let fm = FileManager.default
         let media = record.media.value
         let metadata = record.info.value
         let oldFiles = local?.record.media.value.files ?? [:]
-        let retire = Set(oldFiles.keys).subtracting(media.files.keys).union(replacements)
-        let backup = stage.appendingPathComponent("previous", isDirectory: true)
-        try fm.createDirectory(at: backup, withIntermediateDirectories: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var retire = Set(oldFiles.keys).subtracting(media.files.keys).union(replacements)
+        // A migration may have retained a source filename. Only retire
+        // originals inside this book's own directory, never an external URL.
+        if let existing {
+            let paths = try CloudSnapshot(existing).paths
+            let parent = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            for (key, url) in paths where retire.contains(key) &&
+                url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == parent {
+                retire.insert(url.lastPathComponent)
+            }
+        }
+        let journal = CloudJournal(id: record.id, retire: retire, replacements: replacements)
         // A rollback below must never discard pending user changes.
         if context.hasChanges { try context.save() }
-        var saved: [(URL, URL)] = []
-        var moved: [URL] = []
         do {
-            for name in retire {
-                let current = directory.appendingPathComponent(name)
-                guard fm.fileExists(atPath: current.path) else { continue }
-                let destination = backup.appendingPathComponent(name)
-                try fm.moveItem(at: current, to: destination)
-                saved.append((current, destination))
-            }
-            for name in replacements {
-                let destination = directory.appendingPathComponent(name)
-                try fm.moveItem(at: stage.appendingPathComponent(name), to: destination)
-                moved.append(destination)
-            }
+            try journal.install(in: directory, stage: stage)
             let book = existing ?? Book(id: record.id, title: metadata.title, author: metadata.author)
             if existing == nil { context.insert(book) }
             book.title = metadata.title
@@ -173,13 +167,14 @@ struct CloudInstall: Sendable {
             }
             try applyNotes(to: book, context: context)
             try applyProgress(to: book, context: context)
+            try journal.prepare(CloudObservation(record: record, stats: CloudSnapshot(book).fingerprints()), stage: stage)
             try context.save()
         } catch {
             context.rollback()
-            for file in moved { try? fm.removeItem(at: file) }
-            for (original, file) in saved { try fm.moveItem(at: file, to: original) }
+            try journal.rollback(in: directory, stage: stage)
             throw error
         }
+        try journal.finish(stage: stage)
     }
 
     @MainActor private func applyNotes(to book: Book, context: ModelContext) throws {

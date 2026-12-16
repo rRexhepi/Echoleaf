@@ -167,7 +167,7 @@ struct CloudRepository: Sendable {
 
     private func stage(_ record: CloudBook, local: CloudObservation?, snapshot: CloudSnapshot?) throws -> CloudInstall {
         let fm = FileManager.default
-        let directory = fm.temporaryDirectory.appendingPathComponent("icloud-\(UUID().uuidString)", isDirectory: true)
+        let directory = CloudJournal.stage(in: ledger)
         let files = record.media.value.files.filter { name, asset in
             local?.record.media.value.files[name] != asset || local?.stats[name] == nil
         }
@@ -178,7 +178,7 @@ struct CloudRepository: Sendable {
             assets.insert(CloudDrive.name(cover, for: record.id))
         }
         try drive.request(assets)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             for (name, asset) in files {
                 try drive.download(asset, for: record.id, to: directory.appendingPathComponent(name))

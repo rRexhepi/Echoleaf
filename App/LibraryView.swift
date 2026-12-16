@@ -105,7 +105,6 @@ struct LibraryView: View {
     var body: some View {
         libraryPresentations
             .onAppear {
-                ICloudSync.shared.connect(context: modelContext, alignment: alignment, audio: audio)
                 ICloudSync.shared.reading(selectedBook?.id, window: windowID)
                 #if os(iOS) && !targetEnvironment(macCatalyst)
                 ICloudSync.shared.audioChanged = { [transfers = watchTransfers] id in transfers?.attachmentChanged(for: id) }
