@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import Foundation
 import SwiftData
 import InkAndEchoCore
@@ -878,5 +879,103 @@ final class ICloudSyncTests: XCTestCase {
         try await b.sync()
         XCTAssertEqual(defaults.string(forKey: theme), "sepia")
         XCTAssertEqual(defaults.double(forKey: size), 29)
+    }
+
+    func testPauseAndReaderExitShortenCheckpointTimerWithoutPostponingIt() async throws {
+        let device = try device()
+        let sync = ICloudSync(defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+                              identity: { "account" as NSString }, locate: { nil })
+        sync.setEnabled(true)
+        defer { sync.setEnabled(false) }
+        sync.changed(playing: true)
+        let long = try XCTUnwrap(sync.scheduledFor)
+        XCTAssertGreaterThan(long, .now + .seconds(25))
+        sync.changed(playing: true)
+        XCTAssertEqual(sync.scheduledFor, long)
+        sync.reading(nil, window: UUID())
+        let short = try XCTUnwrap(sync.scheduledFor)
+        XCTAssertLessThanOrEqual(short, .now + .seconds(4))
+        sync.reading(nil, window: UUID())
+        sync.changed(playing: true)
+        XCTAssertEqual(sync.scheduledFor, short)
+
+        sync.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(sync.isRunning)
+        sync.changed(playing: true)
+        XCTAssertGreaterThan(try XCTUnwrap(sync.scheduledFor), .now + .seconds(25))
+        device.engine.audio.engine.onPlayingChanged?(false)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(sync.scheduledFor), .now + .seconds(4))
+    }
+
+    func testQueuedBackgroundFlushRequiresAssertionExpiresSynchronouslyAndRetriesOnResume() async throws {
+        let device = try device()
+        var expirations: [ICloudSync.BackgroundTask.Expiration] = []
+        var ended: [Int] = []
+        var granted = true
+        let task = ICloudSync.BackgroundTask(begin: { expire in
+            expirations.append(expire)
+            return granted ? .init(rawValue: expirations.count) : .invalid
+        }, end: { ended.append($0.rawValue) })
+        let sync = ICloudSync(defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+                              backgroundTask: task, identity: { "account" as NSString }, locate: { nil })
+        sync.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        sync.setEnabled(true)
+        defer { sync.setEnabled(false) }
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(ended, [1])
+        sync.changed(playing: true)
+        sync.setBackgrounded(true)
+        XCTAssertTrue(sync.isRunning)
+        XCTAssertNil(sync.scheduledFor)
+        XCTAssertEqual(expirations.count, 2)
+        expirations.first?() // A late expiration must not cancel the new pass.
+        XCTAssertEqual(ended, [1])
+        expirations.last?()
+        XCTAssertEqual(ended, [1, 2])
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        sync.setBackgrounded(true)
+        sync.changed(playing: false)
+        sync.syncNow()
+        XCTAssertFalse(sync.isRunning)
+        XCTAssertNil(sync.scheduledFor)
+        XCTAssertEqual(expirations.count, 2)
+        XCTAssertEqual(ended, [1, 2])
+        sync.setBackgrounded(false)
+        XCTAssertTrue(sync.isRunning)
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(ended, [1, 2, 3])
+        granted = false
+        sync.changed(playing: false)
+        sync.setBackgrounded(true)
+        XCTAssertEqual(expirations.count, 4)
+        XCTAssertFalse(sync.isRunning)
+        XCTAssertNil(sync.scheduledFor)
+        sync.setBackgrounded(false)
+        XCTAssertTrue(sync.isRunning)
+    }
+
+    func testBackgroundFlushRunsOnceAndEndsItsAssertionOnCompletion() async throws {
+        let device = try device()
+        let lookups = expectation(description: "Initial lookup and one background lookup")
+        lookups.expectedFulfillmentCount = 2
+        lookups.assertForOverFulfill = true
+        var ended = 0
+        let task = ICloudSync.BackgroundTask(begin: { _ in .init(rawValue: 7) }, end: { _ in ended += 1 })
+        let sync = ICloudSync(defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+                              backgroundTask: task, identity: { "account" as NSString },
+                              locate: { lookups.fulfill(); return nil })
+        sync.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        sync.setEnabled(true)
+        defer { sync.setEnabled(false) }
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        sync.changed(playing: false)
+        sync.setBackgrounded(true)
+        await fulfillment(of: [lookups], timeout: 3)
+        for _ in 0..<100 where sync.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        sync.setBackgrounded(true)
+        XCTAssertEqual(ended, 2)
+        XCTAssertNil(sync.scheduledFor)
+        XCTAssertFalse(sync.isRunning)
     }
 }

@@ -69,20 +69,37 @@ final class ICloudSync {
     private var observers: [NSObjectProtocol] = []
     private var work: Task<Void, Never>?
     private var scheduled: Task<Void, Never>?
-    private var requested = false
+    private(set) var scheduledFor: ContinuousClock.Instant?
+    private var requested: ContinuousClock.Instant?
     private var backgrounded = false
     private var coordination: CloudCoordination?
     private var assertion: UIBackgroundTaskIdentifier = .invalid
+    private let backgroundTask: BackgroundTask
     private var grantURL: URL { storage.appendingPathComponent("account.json") }
+
+    @MainActor
+    struct BackgroundTask {
+        typealias Expiration = @MainActor @Sendable () -> Void
+        var begin: (@escaping Expiration) -> UIBackgroundTaskIdentifier = { expire in
+            #if targetEnvironment(macCatalyst)
+            .invalid
+            #else
+            UIApplication.shared.beginBackgroundTask(withName: "Echoleaf iCloud Sync", expirationHandler: expire)
+            #endif
+        }
+        var end: (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }
+    }
 
     init(defaults: UserDefaults = .standard,
          storage: URL = URL.applicationSupportDirectory.appendingPathComponent("InkAndEcho/Drive", isDirectory: true),
+         backgroundTask: BackgroundTask = .init(),
          identity: @escaping @Sendable () -> NSObject? = { FileManager.default.ubiquityIdentityToken as? NSObject },
          locate: @escaping @Sendable () -> URL? = {
              FileManager.default.url(forUbiquityContainerIdentifier: "iCloud.com.rexhep.InkAndEcho")
          }) {
         self.defaults = defaults
         self.storage = storage
+        self.backgroundTask = backgroundTask
         self.identity = identity
         self.locate = locate
         grant = (try? Data(contentsOf: grantURL)).flatMap { try? JSONDecoder().decode(Grant.self, from: $0) }
@@ -103,6 +120,7 @@ final class ICloudSync {
         let engine = ICloudEngine(context: context, books: storage.deletingLastPathComponent().appendingPathComponent("Books"),
                                   defaults: defaults, alignment: alignment, audio: audio)
         engine.audioChanged = { [weak self] id in self?.audioChanged(id) }
+        audio.playbackStopped = { [weak self] in self?.changed(playing: false) }
         self.engine = engine
         // Finish or roll back local transactions on launch, even after
         // sign-out or a switch to another writer. This never opens Drive.
@@ -160,10 +178,9 @@ final class ICloudSync {
         account?.cancel()
         isEnabled = false
         defaults.removeObject(forKey: Self.enabledKey)
-        scheduled?.cancel()
-        scheduled = nil
+        cancelSchedule()
         cancelWork()
-        requested = false
+        requested = nil
         query?.stop()
         query = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -189,7 +206,7 @@ final class ICloudSync {
         for name in [ModelContext.didSave, UserDefaults.didChangeNotification,
                      .NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
             observers.append(center.addObserver(forName: name, object: nil, queue: nil) { @Sendable [weak self] _ in
-                Task { @MainActor in self?.changed() }
+                Task { @MainActor in self?.changed(playing: self?.engine?.audio.engine.state == .playing) }
             })
         }
         syncNow()
@@ -197,7 +214,7 @@ final class ICloudSync {
 
     func reading(_ id: UUID?, window: UUID) {
         engine?.readers[window] = id
-        if id == nil { changed() }
+        if id == nil { changed(playing: false) }
     }
 
     func removed(_ id: UUID, in context: ModelContext) {
@@ -209,32 +226,44 @@ final class ICloudSync {
 
     /// A short coalescing window for saves and playback checkpoints, plus
     /// periodic reconciliation for metadata events missed during suspension.
-    private func changed() {
-        guard isEnabled, !backgrounded, !requested else { return }
-        requested = true
-        if work == nil { schedule(after: changeDelay) }
+    func changed(playing: Bool) {
+        guard isEnabled, !backgrounded else { return }
+        // Repeated playback checkpoints never push a deadline back. A pause
+        // or reader exit can still bring a batched checkpoint forward.
+        let deadline = ContinuousClock.now + .seconds(playing ? 30 : 4)
+        if let requested, requested <= deadline { return }
+        requested = deadline
+        if work == nil { schedule(at: deadline) }
     }
 
-    private var changeDelay: Int {
-        // Playback saves a checkpoint every two seconds. Batch them while
-        // playing, but flush promptly on pause, scene change or reader exit.
-        engine?.audio.engine.state == .playing ? 30 : 4
-    }
-
-    private func schedule(after seconds: Int) {
+    private func cancelSchedule() {
         scheduled?.cancel()
+        scheduled = nil
+        scheduledFor = nil
+    }
+
+    private func schedule(at deadline: ContinuousClock.Instant) {
+        if let scheduledFor, scheduledFor <= deadline { return }
+        scheduled?.cancel()
+        scheduledFor = deadline
         scheduled = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) }
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
             catch { return }
+            guard !Task.isCancelled else { return }
             self?.syncNow()
         }
     }
 
     func setBackgrounded(_ value: Bool) {
+        guard !value || !backgrounded else { return }
         backgrounded = value
         if value {
-            scheduled?.cancel()
-            if assertion == .invalid { cancelWork() }
+            cancelSchedule()
+            if work == nil, requested != nil {
+                startPass(backgroundFlush: true)
+            } else if assertion == .invalid {
+                cancelWork()
+            }
         } else {
             syncNow()
         }
@@ -247,31 +276,37 @@ final class ICloudSync {
 
     private func endAssertion() {
         if assertion != .invalid {
-            UIApplication.shared.endBackgroundTask(assertion)
+            backgroundTask.end(assertion)
             assertion = .invalid
         }
     }
 
     func syncNow() {
+        startPass(backgroundFlush: false)
+    }
+
+    private func startPass(backgroundFlush: Bool) {
         guard isEnabled, let grant, let account else { return }
         guard account.current else { disable(.accountChanged); return }
-        guard let engine, !backgrounded else { return }
+        guard let engine, !backgrounded || backgroundFlush else { return }
         #if !targetEnvironment(macCatalyst)
-        guard UIApplication.shared.applicationState != .background else { return }
+        guard backgroundFlush || UIApplication.shared.applicationState != .background else { return }
         #endif
-        guard work == nil else { requested = true; return }
-        scheduled?.cancel()
-        requested = false
-        isRunning = true
+        guard work == nil else { requested = .now; return }
+        cancelSchedule()
         let access = CloudCoordination()
         coordination = access
-        #if !targetEnvironment(macCatalyst)
-        assertion = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf iCloud Sync") { @MainActor @Sendable [weak self] in
+        assertion = backgroundTask.begin { @MainActor @Sendable [weak self] in
             guard let self, self.coordination === access else { return }
             self.cancelWork()
             self.endAssertion()
         }
-        #endif
+        guard !backgroundFlush || assertion != .invalid else {
+            coordination = nil
+            return
+        }
+        requested = nil
+        isRunning = true
         work = Task {
             var retry = 60
             defer {
@@ -279,10 +314,16 @@ final class ICloudSync {
                 isRunning = false
                 coordination = nil
                 endAssertion()
-                if isEnabled && !backgrounded { schedule(after: requested ? changeDelay : retry) }
+                if isEnabled && !backgrounded {
+                    let next = ContinuousClock.now + .seconds(retry)
+                    schedule(at: min(next, requested ?? next))
+                }
             }
             do {
-                guard let container = try await offMain({ [locate] in locate() }) else { throw CloudIssue.unavailable }
+                guard let container = try await offMain({ [locate] in
+                    try Task.checkCancellation()
+                    return locate()
+                }) else { throw CloudIssue.unavailable }
                 let drive = CloudDrive(root: container.appendingPathComponent(CloudDrive.folder, isDirectory: true),
                                        ubiquitous: true, authorized: { account.current }, coordination: access)
                 try drive.check()
@@ -296,7 +337,14 @@ final class ICloudSync {
                 }
                 let repo = CloudRepository(drive: drive, ledger: storage.appendingPathComponent(grant.writer.uuidString),
                                            writer: grant.writer)
-                let report = try await engine.run(repo, discovered: discoveredFiles())
+                var report = try await engine.run(repo, discovered: discoveredFiles())
+                try drive.check()
+                // A foreground pass may have already captured its snapshot
+                // before the last save. Share its assertion for one flush.
+                if !backgroundFlush && backgrounded && requested != nil && assertion != .invalid {
+                    requested = nil
+                    report = try await engine.run(repo, discovered: discoveredFiles())
+                }
                 try drive.check()
                 if let error = report.error {
                     message = error
