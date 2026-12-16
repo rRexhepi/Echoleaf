@@ -352,6 +352,7 @@ struct ImportService {
         let bookID = book.id
         modelContext.delete(book)
         try modelContext.save()
+        ICloudSync.shared.removed(bookID, in: modelContext)
         UserDefaults.standard.removeObject(forKey: ReaderAudioRequest.offeredKey(for: bookID))
         let dir = try appStorageURL()
             .appendingPathComponent("Books", isDirectory: true)

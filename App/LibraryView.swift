@@ -66,6 +66,7 @@ struct LibraryView: View {
     private var books: [Book] { queriedBooks.filter { $0.isInLibrary } }
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
+    @State private var windowID = UUID()
     @State private var readerAudioRequest: ReaderAudioRequest?
     @State private var showingImporter = false
     @State private var importing = false
@@ -104,10 +105,15 @@ struct LibraryView: View {
     var body: some View {
         libraryPresentations
             .onAppear {
+                ICloudSync.shared.reading(selectedBook?.id, window: windowID)
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                ICloudSync.shared.audioChanged = { [transfers = watchTransfers] id in transfers?.attachmentChanged(for: id) }
+                #endif
                 LibraryBackupPending.notify = { [alignment] title in
                     alignment.showBackupNotice(bookTitle: title, message: LibraryBackupPending.notice(for: title))
                 }
             }
+            .onDisappear { ICloudSync.shared.reading(nil, window: windowID) }
             .onGeometryChange(for: EdgeInsets.self) { geometry in
                 guard let division = SurfaceDivisionLayout(geometry: geometry),
                       division.first.maxX < division.second.minX else { return EdgeInsets() }
@@ -167,6 +173,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: selectedBook) { _, newValue in
+                ICloudSync.shared.reading(newValue?.id, window: windowID)
                 if readerAudioRequest?.bookID != newValue?.id { readerAudioRequest = nil }
                 if let id = newValue?.id.uuidString, id != lastOpenedBookID {
                     lastOpenedBookID = id
@@ -361,6 +368,7 @@ struct LibraryView: View {
                 .navigationDestination(item: $selectedBook) { book in
                     if book.isInLibrary {
                         ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
+                            .modifier(CloudReaderPresence(bookID: book.id))
                             .environment(audio)
                             .environment(\.modelContext, modelContext)
                             .id(book.id)
@@ -965,7 +973,11 @@ struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { request in
-                if request.didExport {
+                if ICloudSync.shared.isEnabled && request.didExport {
+                    Text("Export saved. Remove “\(request.title)” from this device, iCloud and other synced devices?")
+                } else if ICloudSync.shared.isEnabled {
+                    Text("“\(request.title)” will be removed from this device, iCloud and other synced devices.")
+                } else if request.didExport {
                     Text("Export saved. Remove “\(request.title)” from your library?")
                 } else {
                     Text("“\(request.title)” will be removed from this device.")

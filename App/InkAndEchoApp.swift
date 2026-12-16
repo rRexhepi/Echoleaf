@@ -4,6 +4,7 @@ import InkAndEchoCore
 
 @main
 struct InkAndEchoApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     /// One alignment job per app session. Outlives any single `ReaderView`
     /// so backing out of a book mid-alignment doesn't cancel the work or
     /// hide its progress.
@@ -32,6 +33,7 @@ struct InkAndEchoApp: App {
         AppAppearancePreference.migrate(in: .standard)
         let alignment = AlignmentCoordinator()
         _alignment = State(initialValue: alignment)
+        ICloudSync.shared.connect(context: Self.container.mainContext, alignment: alignment, audio: Self.audio)
         #if os(iOS) && !targetEnvironment(macCatalyst)
         watchConnectivity = PhoneWatchConnectivity(
             audio: Self.audio, alignment: alignment, context: Self.container.mainContext
@@ -58,6 +60,11 @@ struct InkAndEchoApp: App {
             }
         }
         .modelContainer(Self.container)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // Aggregate all windows. A background iPad window must not
+            // suspend a sync that belongs to another foreground window.
+            if phase != .inactive { ICloudSync.shared.setBackgrounded(phase == .background) }
+        }
         #if targetEnvironment(macCatalyst)
         // .contentMinSize caps the Catalyst window at the default size. Sizing
         // by content takes both limits from the root frame instead.
@@ -122,7 +129,7 @@ struct InkAndEchoApp: App {
             return try ModelContainer(
                 for: schema,
                 migrationPlan: InkAndEchoMigrationPlan.self,
-                configurations: [ModelConfiguration(schema: schema)]
+                configurations: [ModelConfiguration(schema: schema, cloudKitDatabase: .none)]
             )
         } catch {
             print("InkAndEcho: store open failed (\(error)); backing up store and starting fresh.")
@@ -131,7 +138,7 @@ struct InkAndEchoApp: App {
                 return try ModelContainer(
                     for: schema,
                     migrationPlan: InkAndEchoMigrationPlan.self,
-                    configurations: [ModelConfiguration(schema: schema)]
+                    configurations: [ModelConfiguration(schema: schema, cloudKitDatabase: .none)]
                 )
             } catch {
                 fatalError("InkAndEcho: unrecoverable SwiftData failure: \(error)")
@@ -143,7 +150,8 @@ struct InkAndEchoApp: App {
     private static func makeProgressTestContainer(schema: Schema, id: UUID) throws -> ModelContainer {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("progress-ui-\(id)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("library.store"))
+        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("library.store"),
+                                               cloudKitDatabase: .none)
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = container.mainContext
         if try context.fetchCount(FetchDescriptor<Book>()) == 0 {

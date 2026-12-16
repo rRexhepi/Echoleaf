@@ -38,6 +38,7 @@ final class AudioCoordinator {
     @ObservationIgnored private var progressContext: ModelContext?
     @ObservationIgnored private var restoringPlaceFor: UUID?
     @ObservationIgnored private var waitingForWordAtPlay = false
+    @ObservationIgnored var playbackStopped: (() -> Void)?
     @ObservationIgnored private let playbackDefaults: UserDefaults
     @ObservationIgnored private var launchPlayingBookID: UUID?
     private static let playingBookKey = "inkandecho.playingBookID"
@@ -71,6 +72,7 @@ final class AudioCoordinator {
         engine.onPlayingChanged = { [weak self] isPlaying in
             guard let self else { return }
             sleepCountdown.playbackChanged(isPlaying: isPlaying, now: self.sleepNow())
+            if !isPlaying { playbackStopped?() }
         }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         engine.configurePlaybackRateCommand(supportedRates: Self.playbackRates) { [weak self] rate in

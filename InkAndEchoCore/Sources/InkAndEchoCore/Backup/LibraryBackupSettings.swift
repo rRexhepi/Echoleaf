@@ -172,6 +172,36 @@ public enum LibraryBackupSettings {
         return file
     }
 
+    /// Only an explicit sync reset can remove a preference. Use the same
+    /// allowlist as a manual restore, including for platform-specific keys.
+    public static func resetSynced(_ keys: Set<String>, apple: Set<String>, in defaults: UserDefaults) {
+        guard !keys.isEmpty || !apple.isEmpty else { return }
+        var kept = kept(in: defaults)
+        let old = kept
+        for mapping in mappings(canApplyCustomColors: { _ in false }) where keys.contains(mapping.canonical) {
+            defaults.removeObject(forKey: mapping.deviceKey)
+        }
+        for key in keys { kept.values[key] = nil }
+        for key in apple {
+            if platformKeys[key] != nil { defaults.removeObject(forKey: key) }
+            kept.platform[family]?[key] = nil
+        }
+        if kept != old { store(kept, in: defaults) }
+    }
+
+    /// The only additional value produced by applying this file. Sync
+    /// records it before writing defaults so recovery can recognize the pin.
+    public static func themePin(for file: LibraryBackupSettingsFile, in defaults: UserDefaults) -> String? {
+        guard let mode = file.values["appearance.mode"],
+              defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil else { return nil }
+        let table = mappings(canApplyCustomColors: { _ in false })
+        guard table.first(where: { $0.canonical == "appearance.mode" })?.write(mode) != nil,
+              file.values["reader.theme"].flatMap({ value in
+                  table.first(where: { $0.canonical == "reader.theme" })?.write(value)
+              }) == nil else { return nil }
+        return ReaderSettingsMigration.derivedTheme(in: defaults)
+    }
+
     /// Applies what this build knows and keeps the rest. A key absent from
     /// the backup is left as it is. Writing through `UserDefaults` updates
     /// every `@AppStorage` view that reads the key.
@@ -187,10 +217,8 @@ public enum LibraryBackupSettings {
         // an unset reader theme is derived from the appearance key, so the
         // theme in use is pinned before that key is written, unless the
         // backup carries a reader theme of its own.
-        if let mode = file.values["appearance.mode"], table["appearance.mode"]?.write(mode) != nil,
-           defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil,
-           file.values["reader.theme"].flatMap({ table["reader.theme"]?.write($0) }) == nil {
-            ReaderSettingsMigration.migrateTheme(in: defaults)
+        if let pin = themePin(for: file, in: defaults) {
+            defaults.set(pin, forKey: ReaderSettingsMigration.themeKey)
             // The pin is not the user's change: an earlier restore's kept reader theme stays kept.
             kept.values["reader.theme"]?.deviceValueAtRestore =
                 defaults.string(forKey: ReaderSettingsMigration.themeKey).map(JSONValue.string)

@@ -269,7 +269,8 @@ struct SettingsView: View {
         case .appearance: [appearanceChoice.label]
         case .reading: [highlightColor.wrappedValue.rawValue.capitalized]
         case .audio: [readAlongMode.wrappedValue.label, alignmentChoice.title]
-        case .backup: [backupModel.lastBackup.map { "Last backup \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Not backed up yet"]
+        case .backup: [ICloudSync.shared.isEnabled ? "iCloud Drive on" :
+            backupModel.lastBackup.map { "Last backup \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Not backed up yet"]
         case .support: []
         case .about: [version]
         }
@@ -285,7 +286,9 @@ struct SettingsView: View {
                 if #available(iOS 27.1, *) { DuoCoverSettings() }
                 #endif
             case .audio: readAlongAndAudio
-            case .backup: LibraryBackupSections(model: backupModel, service: backupService)
+            case .backup:
+                ICloudSyncSection()
+                LibraryBackupSections(model: backupModel, service: backupService)
             case .support: support
             case .about: about
             }
