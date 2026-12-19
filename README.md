@@ -17,7 +17,8 @@ and on-disk model but otherwise don't share code.
 | Apple (Catalyst) | iPhone, iPad, Mac | `App/` + `InkAndEchoCore/` + `InkAndEcho.xcodeproj` |
 | Flutter port | Android, Windows, Linux | `xplatform/` |
 
-The Apple build is the reference UI and is distributed via TestFlight.
+The Apple build is the reference UI and is available on the
+[App Store](https://apps.apple.com/app/id6770792659).
 The Flutter port has reached parity for the reader, audio, alignment,
 and import paths.
 
